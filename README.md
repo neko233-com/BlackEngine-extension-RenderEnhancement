@@ -53,3 +53,35 @@ Owned scratch removed. Previous historical test receipts, package/toolchain and
 RenderGraph dependency declarations unchanged.
 No SDK availability detection, adapter loading, device/fence/presentation, actual
 frame interpolation or GPU performance claims.
+
+### Optional typed mock frame graph admission
+
+`Session.BeginValidatedMockReal(owner, swap, graphRevision, epoch, frame,
+generated, plan, upscalePass, presentationPass, spec, roles)` is an optional
+operation-specific descriptor gate for an already configured mock provider.
+It checks the exact session/epoch/frame, pending and history limits before any
+effect. It delegates exact graph role, shape, format and slot-lifetime checks to
+the existing ValidateUpscale and ValidatePresentation. ConfigureMock/NegotiateMock
+upscale requires the named upscale pass, and any configured frame generation
+requires the presentation pass even for a real history-priming frame with zero
+requested generated presents. Unused feature pass names must be empty. When
+both features are configured, the upscale pass must precede presentation in the
+compiled plan. This is structural ordering only, not a proof of postprocess
+pixel lineage, texture ownership, or GPU submission. The app serializes access
+to a stable Plan/spec/roles and supplies its exact current graph revision.
+
+On success this calls the existing BeginReal once and returns a read-only
+MockFrameAdmission with the admitted frame/epoch. Refusal returns an explicit
+code and neutral frame/epoch, never creates pending state or changes history or
+counters. Report still requires the caller's independent terminal retirement;
+no receipt is a device token/fence or actual SDK invocation. Native baseline and
+existing BeginReal remain unchanged. No actual graph execution, GPU handles,
+raw FFI, DLSS/FSR SDK, physical presentation or real frame interpolation claim.
+Three small synthetic tests cover typed graph role/format/reuse/order admission,
+prime/pending/reset, both independent features and ordinary native baseline.
+Scoped Wang 1.1.0 Mac ARM64 qualification with CWANG=0 and an empty PATH:
+strict ownership check 72 functions, 3 modules, zero diagnostics; selected
+Source, WBC and native tests each 3/3, all stderr empty. The temporary project
+used the exact RenderGraph tag source as a local path dependency; scratch was
+removed. No historical suite rerun, installed dependency or other-platform
+claim, or package/toolchain/Graph dependency migration.

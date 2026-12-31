@@ -145,6 +145,15 @@ fn RefusedMockSelection(code:string)->MockSelection{
     return new MockSelection{Ok:false,Code:code,SelectedIndex:-1,Provider:Native,Upscale:false,Generated:0,Epoch:0};
 }
 
+// Synchronous descriptor admission receipt. This is not a GPU submission,
+// resource lease, driver capability or a native presentation fence.
+pub class MockFrameAdmission{
+    readonly Ok:bool; readonly Code:string; readonly Frame:int64; readonly Epoch:int64;
+}
+fn RefusedMockFrame(code:string)->MockFrameAdmission{
+    return new MockFrameAdmission{Ok:false,Code:code,Frame:0,Epoch:0};
+}
+
 pub class Session {
     private OwnerId:int64; private SwapId:int64; private GraphId:int64;
     private EpochId:int64; private MockMode:bool; private ProviderId:int32;
@@ -237,6 +246,37 @@ pub class Session {
             return false;
         }
         self.PendingFrame=frame;self.PendingGenerated=generated;self.LastFrame=frame;return true;
+    }
+    // Optional operation-specific descriptor gate for a configured mock
+    // provider. Keep ordinary BeginReal and actual host ownership separate.
+    // The app owns a stable Plan and exact current graph revision; a graph
+    // descriptor is not a texture, queue, vendor resource lease, or fence.
+    pub fn BeginValidatedMockReal(owner:int64,swap:int64,graph:int64,epoch:int64,frame:int64,generated:int32,
+        plan:Graph.Plan,upscalePass:string,presentationPass:string,spec:FrameSpec,roles:Roles)->MockFrameAdmission{
+        if(!self.MockMode||self.ProviderId==Native||self.OwnerId<=0||owner!=self.OwnerId||
+            swap!=self.SwapId||graph!=self.GraphId||epoch!=self.EpochId){
+            return RefusedMockFrame("StaleSession");
+        }
+        if(self.PendingFrame!=0||frame<1||frame<=self.LastFrame||generated<0||generated>self.Limit){
+            return RefusedMockFrame("InvalidFrame");
+        }
+        if(generated>0&&!self.History){return RefusedMockFrame("HistoryUnavailable");}
+        if(!ValidSpec(spec)||(!self.UpscaleOn&&upscalePass!="")||(self.Limit==0&&presentationPass!="")){
+            return RefusedMockFrame("InvalidSpec");
+        }
+        if(self.UpscaleOn&&!ValidateUpscale(plan,upscalePass,spec,roles)){
+            return RefusedMockFrame("UpscaleGraphInvalid");
+        }
+        // A frame that primes configured generation history still requires
+        // the same presentation descriptor closure, even if generated==0.
+        if(self.Limit>0&&!ValidatePresentation(plan,presentationPass,spec,roles)){
+            return RefusedMockFrame("PresentationGraphInvalid");
+        }
+        if(self.UpscaleOn&&self.Limit>0&&Locate(plan,upscalePass,"EnhanceUpscale")>=Locate(plan,presentationPass,"EnhancePresent")){
+            return RefusedMockFrame("GraphOrderInvalid");
+        }
+        if(!self.BeginReal(owner,swap,graph,epoch,frame,generated,true)){return RefusedMockFrame("InvalidFrame");}
+        return new MockFrameAdmission{Ok:true,Code:"",Frame:frame,Epoch:epoch};
     }
     // Report exactly one terminal presentation for pending real frame. Real
     // present is independent of generated/dropped count, no inferred FPS.

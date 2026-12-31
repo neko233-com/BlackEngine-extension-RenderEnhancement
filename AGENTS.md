@@ -7,3 +7,5 @@
 - Run bounded affected strict Source/WBC/native using exact official compiler, CWANG=0, isolated cache. Preserve actual raw refusals; distinguish synthetic metadata from SDK/device execution.
 
 - Explicit preferred/alternative mock selection uses complete exact batch validation, one explicit graphics API, no partial degradation or automatic inventory; malformed or foreign input cannot trigger fallback. Native fallback is caller opt-in and requires terminal retirement. Keep result receipts distinct from SDK proof.
+
+- Optional BeginValidatedMockReal must reuse existing exact Graph.Plan role checks, validate configured presentation even on generation history-prime, explicit inactive names, exact epoch/pending, and pass order before old BeginReal. Descriptor admission is not actual resource/fence or SDK authority; caller owns stable graph and terminal retirement.
