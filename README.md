@@ -4,7 +4,7 @@ Original MIT-licensed pure contract. Wang1.0.11, BlackEngine >=0.5.0, exact Rend
 
 ValidateUpscale uses already compiled Graph.Plan; exact graph-owned color/depth/motion/reactive input and output slots, known formats/dimensions, distinct role slots, canonical unjittered current-to-previous render-pixel motion, subpixel Q16 jitter and positive Q16 exposure. ValidatePresentation uses exact final/HUDless/UI at output resolution and depth/motion at render resolution, forbids physical-slot reuse by later graph writes. These are descriptor checks only: actual resource retain/export, barriers, queue synchronization, GPU fence completion and SDK presentation ownership must be established by future native host. RenderGraph's per-frame Release is not an asynchronous SDK-retirement proof. Imported raw textures are excluded.
 
-Session default is native baseline. Explicit mock mode admits one exact owner/swapchain/graph/version-bound caller capability (not actual SDK support), separately selects upscaling and generated count; camera cut resets history; resize/menu/loss/disable restore baseline; reset refuses while pending. BeginReal receives caller's assertion of validated inputs and only monotonic real frame sequence. Report validates exact current terminal receipt, counts actual caller-reported real/generated/dropped separately, never estimates FPS from requested multiplier. No simulation/input/audio tick generated. No automatic vendor fallback. Lost frame has no generated presents. No SDK, render task, actual presentation or native timing is performed.
+Session default is native baseline. Explicit mock mode admits one exact owner/swapchain/graph/version-bound caller capability (not actual SDK support), separately selects upscaling and generated count; camera cut resets history; resize/menu/loss/disable restore baseline; reset refuses while pending. BeginReal receives caller's assertion of validated inputs and only monotonic real frame sequence. Report validates exact current terminal receipt, counts actual caller-reported real/generated/dropped separately, never estimates FPS from requested multiplier. No simulation/input/audio tick generated. No autonomous vendor fallback; callers may explicitly order a mock capability batch. Lost frame has no generated presents. No SDK, render task, actual presentation or native timing is performed.
 
 `Session.ReportMockProviderLoss` accepts a caller-serialized terminal loss receipt for the exact pending frame. It accounts all pending generated frames as dropped, then advances the epoch and restores native baseline before another submission; stale, mismatched, duplicate or native-provider receipts are refused without state changes. The caller must already have retired actual resource uses; this remains a pure mock contract, not a device-loss notification or GPU fence proof. Scoped Wang 1.1.0 CWANG=0 exact case `PendingMockProviderLossRetiresBeforeBaseline` passed strict source, WBC and native on Mac ARM64 (one test each, zero failures and unsupported cases; compiler SHA256 `c91f029a0c06ccb59a06b695a1cb67923c8db8f04a6536876f4df45727f9c72c`). The isolated local-path harness used the exact pinned RenderGraph source and manifest; no new remote dependency installation, full-suite, SDK or GPU execution claim.
 
@@ -15,3 +15,41 @@ References: [NVIDIA DLSS-G](https://github.com/NVIDIA-RTX/Streamline/blob/main/d
 ## Actual scoped qualification
 
 Official Wang 1.0.11 Linux x86_64 musl, compiler SHA256 `6d9e46b347e4f833bdf36102db3267db7957fd7df71aff0c242ab5cf8816b5e2`, CWANG=0. Immutable RenderGraph `rendergraph-v0.1.0` commit `bbf0a044d79efae27a9ee8a3a1170c95be8c83d3`, tree `483e54468593ace5162c961ed196d99e7ddd2b07`, exact generated v3 lock SHA256 `f1d87fe7c058217ad200039f00adcd58e28e76eaf547dddb11a747c698240f21`. Initial direct test-file strict invocation refused E_GIT_PACKAGE_SCOPE before executing tests; immutable dependency acquisition, locked get and ordinary product root strict passed. A separate ordinary test-entry sibling changed only private manifest entry selection, same source/test/lock; corrected strict zero and six cases each Source/WBC/native passed (18 actual). Initial receipt SHA256 `cb6473e9d69c4ecb067ec47af50e7c2d57e1adcfc48de0bcf978cbb8ea681875`, corrected `dd1fd311ae70f1d5f3d144772242bcedc06c30631ce82df53b4575e71df83fef`. No native SDK or GPU proof.
+
+### Explicit ordered mock negotiation
+
+`Session.NegotiateMock(candidates, api, upscale, generated, allowNativeFallback)`
+accepts an ordered caller-supplied list of zero to two **distinct** DLSS/FSR mock
+reports and an explicit D3d12/Vulkan API. The caller owns and serializes the
+session and keeps the list stable for the synchronous call. It validates every report's exact
+owner/swapchain/graph revision, API, ABI and SDK revision/feature bounds before
+any state changes, including a non-selected alternative. A malformed or foreign
+report is not an availability miss and never triggers fallback. The first report
+supporting the complete requested upscale/generation combination wins. Listing
+a second candidate explicitly permits that alternative; no partial feature
+downgrade, API switch or automatic inventory detection. If none qualifies, only
+explicit `allowNativeFallback` permits native baseline through the same reset
+retirement gate. An empty list is a caller assertion of no available mock reports,
+not proof about installed SDKs. `MockSelection` contains a read-only result,
+selected list index (or -1), effective features and new epoch on success. False
+results are neutral with no session change; inspect `Ok` before using the receipt.
+Pending presentation refuses negotiation. Successful selection or baseline reset
+advances the epoch and clears generation history; first subsequent real frame
+must prime it before generated presentation. Existing `ConfigureMock`, real and
+generated accounting, resize/loss gates and SDK-free native baseline are retained.
+
+Three small synthetic tests cover preferred/alternative selection, no state effects
+on malformed/foreign/duplicate/mixed-API reports and explicit native fallback
+without partial degradation. Actual scoped Wang1.1.0 macOS ARM64
+compiler SHA256 `c91f029a0c06ccb59a06b695a1cb67923c8db8f04a6536876f4df45727f9c72c`,
+CWANG=0, empty PATH, one worker: strict ownership check 68 functions/3 modules,
+zero diagnostics. New selected tests each Source/WBC/native 3/3, zero failed,
+skipped or unsupported, all four stderr streams empty. The first fixture check
+refused three borrowed Capability list stores (E_BORROW_ESCAPE) before any test;
+only the fixture was corrected to copy owned immutable scalars. The actual
+isolated local-path harness reused exact pinned RenderGraph source and manifest;
+no independent installed dependency, old test rerun or other-platform claim.
+Owned scratch removed. Previous historical test receipts, package/toolchain and
+RenderGraph dependency declarations unchanged.
+No SDK availability detection, adapter loading, device/fence/presentation, actual
+frame interpolation or GPU performance claims.

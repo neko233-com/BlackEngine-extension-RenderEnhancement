@@ -5,3 +5,5 @@
 - Mock reports and user-supplied descriptors are not live authority. Never couple generated display presents to simulation/input/audio.
 - Source and docs are MIT; vendor SDK terms/assets are separate. Real DLSS/FSR adapters need separately authorized typed host ABI and exact vendor/platform proof.
 - Run bounded affected strict Source/WBC/native using exact official compiler, CWANG=0, isolated cache. Preserve actual raw refusals; distinguish synthetic metadata from SDK/device execution.
+
+- Explicit preferred/alternative mock selection uses complete exact batch validation, one explicit graphics API, no partial degradation or automatic inventory; malformed or foreign input cannot trigger fallback. Native fallback is caller opt-in and requires terminal retirement. Keep result receipts distinct from SDK proof.

@@ -1,0 +1,74 @@
+import "../src/RenderEnhancement.wang" as E;
+
+fn Cap(owner:int64,swap:int64,graph:int64,provider:int32,api:int32,abi:int32,upscale:bool,generation:bool,max:int32)->E.Capability{
+    return new E.Capability{Owner:owner,Swap:swap,GraphRevision:graph,Provider:provider,Api:api,Abi:abi,SdkRevision:7,
+        Upscale:upscale,Generation:generation,MaxGenerated:max};
+}
+fn Owned(c:E.Capability)->E.Capability{
+    return new E.Capability{Owner:c.Owner,Swap:c.Swap,GraphRevision:c.GraphRevision,Provider:c.Provider,Api:c.Api,
+        Abi:c.Abi,SdkRevision:c.SdkRevision,Upscale:c.Upscale,Generation:c.Generation,MaxGenerated:c.MaxGenerated};
+}
+fn Two(first:E.Capability,second:E.Capability)->List<E.Capability>{
+    const rows:List<E.Capability> = List.New();rows.Push(Owned(first));rows.Push(Owned(second));return rows;
+}
+fn One(c:E.Capability)->List<E.Capability>{
+    const rows:List<E.Capability> = List.New();rows.Push(Owned(c));return rows;
+}
+
+@Test fn OrderedExactMockSelectionAndHistoryReset(){
+    const s=E.NewSession(1,2,3,true);
+    const dlss=Cap(1,2,3,E.Dlss,E.D3d12,1,true,true,1);
+    const fsr=Cap(1,2,3,E.Fsr,E.D3d12,1,true,true,2);
+    const rows=Two(dlss,fsr);
+    const preferred=s.NegotiateMock(rows,E.D3d12,true,1,false);
+    Assert(preferred.Ok);AssertEq(preferred.Code,"Preferred");AssertEq(preferred.SelectedIndex,0);AssertEq(preferred.Provider,E.Dlss);
+    Assert(preferred.Upscale);AssertEq(preferred.Generated,1);AssertEq(preferred.Epoch,2);Assert(!s.HistoryReady());
+    Assert(s.BeginReal(1,2,3,2,1,0,true));
+    const pending=s.NegotiateMock(rows,E.D3d12,true,2,true);
+    Assert(!pending.Ok);AssertEq(pending.Code,"Unavailable");AssertEq(s.Pending(),1);AssertEq(s.Epoch(),2);AssertEq(s.Provider(),E.Dlss);
+    Assert(s.Report(1,2,3,2,1,true,0,0));Assert(s.HistoryReady());
+    const alternative=s.NegotiateMock(rows,E.D3d12,true,2,false);
+    Assert(alternative.Ok);AssertEq(alternative.Code,"Alternative");AssertEq(alternative.SelectedIndex,1);
+    AssertEq(alternative.Provider,E.Fsr);Assert(alternative.Upscale);AssertEq(alternative.Generated,2);AssertEq(alternative.Epoch,3);
+    AssertEq(s.RealPresented(),1);Assert(!s.HistoryReady());Assert(!s.BeginReal(1,2,3,2,2,0,true));
+    Assert(!s.BeginReal(1,2,3,3,2,2,true));Assert(s.BeginReal(1,2,3,3,2,0,true));Assert(s.Report(1,2,3,3,2,true,0,0));
+    Assert(s.BeginReal(1,2,3,3,3,2,true));Assert(s.Report(1,2,3,3,3,true,1,1));
+    AssertEq(s.RealPresented(),3);AssertEq(s.GeneratedPresented(),1);AssertEq(s.GeneratedDropped(),1);
+}
+
+@Test fn MockNegotiationValidatesEveryReportBeforeSelecting(){
+    const s=E.NewSession(4,5,6,true);
+    const preferred=Cap(4,5,6,E.Dlss,E.D3d12,1,true,true,2);
+    Assert(s.ConfigureMock(preferred,true,2));Assert(s.BeginReal(4,5,6,2,1,0,true));Assert(s.Report(4,5,6,2,1,true,0,0));
+    Assert(s.HistoryReady());
+    AssertEq(s.NegotiateMock(Two(preferred,Cap(9,5,6,E.Fsr,E.D3d12,1,true,true,2)),E.D3d12,true,1,true).Code,"InvalidCapability");
+    AssertEq(s.NegotiateMock(Two(preferred,Cap(4,5,6,E.Fsr,E.Vulkan,1,true,true,2)),E.D3d12,true,1,true).Code,"InvalidCapability");
+    AssertEq(s.NegotiateMock(Two(preferred,Cap(4,5,6,E.Dlss,E.D3d12,1,true,true,2)),E.D3d12,true,1,true).Code,"InvalidCapability");
+    AssertEq(s.NegotiateMock(Two(preferred,Cap(4,5,6,E.Fsr,E.D3d12,2,true,true,2)),E.D3d12,true,1,true).Code,"InvalidCapability");
+    AssertEq(s.NegotiateMock(Two(preferred,Cap(4,5,6,E.Fsr,E.D3d12,1,true,false,1)),E.D3d12,true,1,true).Code,"InvalidCapability");
+    const three=Two(preferred,Cap(4,5,6,E.Fsr,E.D3d12,1,true,true,2));three.Push(preferred);
+    AssertEq(s.NegotiateMock(three,E.D3d12,true,1,true).Code,"InvalidRequest");
+    AssertEq(s.NegotiateMock(One(preferred),E.D3d12,false,0,true).Code,"InvalidRequest");
+    AssertEq(s.NegotiateMock(One(preferred),9,true,1,true).Code,"InvalidRequest");
+    AssertEq(s.NegotiateMock(One(preferred),E.D3d12,true,4,true).Code,"InvalidRequest");
+    AssertEq(s.Epoch(),2);AssertEq(s.Provider(),E.Dlss);Assert(s.HistoryReady());Assert(s.UpscaleEnabled());
+    AssertEq(s.RealPresented(),1);AssertEq(s.GeneratedPresented(),0);AssertEq(s.GeneratedDropped(),0);
+}
+
+@Test fn ExplicitNativeFallbackNeverSilentlyDegradesOneFeature(){
+    const s=E.NewSession(7,8,9,true);
+    const a=Cap(7,8,9,E.Dlss,E.Vulkan,1,true,false,0);
+    const b=Cap(7,8,9,E.Fsr,E.Vulkan,1,false,true,3);
+    Assert(s.ConfigureMock(a,true,0));Assert(s.BeginReal(7,8,9,2,1,0,true));Assert(s.Report(7,8,9,2,1,true,0,0));
+    const unavailable=s.NegotiateMock(Two(a,b),E.Vulkan,true,1,false);
+    Assert(!unavailable.Ok);AssertEq(unavailable.Code,"NoEligibleProvider");AssertEq(s.Epoch(),2);AssertEq(s.Provider(),E.Dlss);Assert(s.HistoryReady());
+    const fallback=s.NegotiateMock(Two(a,b),E.Vulkan,true,1,true);
+    Assert(fallback.Ok);AssertEq(fallback.Code,"NativeFallback");AssertEq(fallback.SelectedIndex,-1);AssertEq(fallback.Provider,E.Native);
+    Assert(!fallback.Upscale);AssertEq(fallback.Generated,0);AssertEq(fallback.Epoch,3);Assert(!s.HistoryReady());
+    Assert(!s.BeginReal(7,8,9,3,2,1,true));Assert(s.BeginReal(7,8,9,3,2,0,false));Assert(s.Report(7,8,9,3,2,true,0,0));
+    const empty:List<E.Capability> = List.New();
+    AssertEq(s.NegotiateMock(empty,E.Vulkan,true,1,false).Code,"NoEligibleProvider");AssertEq(s.Epoch(),3);
+    Assert(s.NegotiateMock(empty,E.Vulkan,true,1,true).Ok);AssertEq(s.Epoch(),4);AssertEq(s.RealPresented(),2);
+    const nonmock=E.NewSession(7,8,9,false);
+    AssertEq(nonmock.NegotiateMock(empty,E.Vulkan,true,1,true).Code,"Unavailable");AssertEq(nonmock.Epoch(),1);
+}

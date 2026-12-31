@@ -133,6 +133,18 @@ pub class Capability {
     readonly MaxGenerated:int32;
 }
 
+// Result describes only the requested mock negotiation, not SDK support.
+// Failed results are neutral and do not report or authorize a new selection.
+pub class MockSelection {
+    readonly Ok:bool; readonly Code:string; readonly SelectedIndex:int32;
+    readonly Provider:int32; readonly Upscale:bool; readonly Generated:int32;
+    readonly Epoch:int64;
+}
+
+fn RefusedMockSelection(code:string)->MockSelection{
+    return new MockSelection{Ok:false,Code:code,SelectedIndex:-1,Provider:Native,Upscale:false,Generated:0,Epoch:0};
+}
+
 pub class Session {
     private OwnerId:int64; private SwapId:int64; private GraphId:int64;
     private EpochId:int64; private MockMode:bool; private ProviderId:int32;
@@ -148,18 +160,50 @@ pub class Session {
     pub fn GeneratedDropped()->int64{return self.DroppedCount;}
     pub fn Pending()->int64{return self.PendingFrame;}
 
+    // Shared exact validation; no capability is an authenticated SDK report.
+    fn ValidMockCapability(c:Capability)->bool{
+        return c.Owner==self.OwnerId&&c.Swap==self.SwapId&&c.GraphRevision==self.GraphId&&
+            (c.Provider==Dlss||c.Provider==Fsr)&&(c.Api==D3d12||c.Api==Vulkan)&&c.Abi==1&&c.SdkRevision>0&&
+            c.MaxGenerated>=0&&c.MaxGenerated<=3&&(c.Generation||c.MaxGenerated==0);
+    }
+    fn SupportsMockRequest(c:Capability,upscale:bool,generated:int32)->bool{
+        return (upscale||generated!=0)&&(!upscale||c.Upscale)&&generated>=0&&generated<=c.MaxGenerated&&
+            (generated==0||(c.Generation&&c.MaxGenerated>=1));
+    }
     // Explicit capability negotiation; never loads a vendor SDK.
     pub fn ConfigureMock(c:Capability,upscale:bool,generated:int32)->bool{
-        if(!self.MockMode||self.PendingFrame!=0||self.EpochId==MaxSigned||c.Owner!=self.OwnerId||
-           c.Swap!=self.SwapId||c.GraphRevision!=self.GraphId||
-           (c.Provider!=Dlss&&c.Provider!=Fsr)||(c.Api!=D3d12&&c.Api!=Vulkan)||c.Abi!=1||c.SdkRevision<=0||
-           c.MaxGenerated<0||c.MaxGenerated>3||(!c.Generation&&c.MaxGenerated!=0)||
-           (!upscale&&generated==0)||(upscale&&!c.Upscale)||generated<0||generated>c.MaxGenerated||
-           (generated>0&&(!c.Generation||c.MaxGenerated<1))){
+        if(!self.MockMode||self.PendingFrame!=0||self.EpochId==MaxSigned||
+           !self.ValidMockCapability(c)||!self.SupportsMockRequest(c,upscale,generated)){
             return false;
         }
         self.EpochId+=1;self.ProviderId=c.Provider;self.UpscaleOn=upscale;self.Limit=generated;self.History=false;
         return true;
+    }
+    // Caller orders zero to two distinct mock providers for one explicit API.
+    // Validate the complete batch before choosing. Never downgrade only one
+    // requested feature or switch API. Native fallback is explicit and uses
+    // the existing retirement/reset gate; failure leaves current state intact.
+    pub fn NegotiateMock(candidates:ReadOnlyList<Capability>,api:int32,upscale:bool,generated:int32,allowNativeFallback:bool)->MockSelection{
+        if(!self.MockMode||self.PendingFrame!=0||self.EpochId==MaxSigned){return RefusedMockSelection("Unavailable");}
+        if((api!=D3d12&&api!=Vulkan)||(!upscale&&generated==0)||generated<0||generated>3||candidates.Len()>2){
+            return RefusedMockSelection("InvalidRequest");
+        }
+        var selected:int32= -1;var previous:int32=Native;
+        for i in 0..candidates.Len(){
+            const c=candidates.Get(i);
+            if(!self.ValidMockCapability(c)||c.Api!=api||c.Provider==previous){return RefusedMockSelection("InvalidCapability");}
+            previous=c.Provider;
+            if(selected<0&&self.SupportsMockRequest(c,upscale,generated)){selected=i;}
+        }
+        if(selected>=0){
+            const c=candidates.Get(selected);
+            if(!self.ConfigureMock(c,upscale,generated)){return RefusedMockSelection("Unavailable");}
+            var code="Preferred";if(selected>0){code="Alternative";}
+            return new MockSelection{Ok:true,Code:code,SelectedIndex:selected,Provider:self.ProviderId,Upscale:self.UpscaleOn,Generated:self.Limit,Epoch:self.EpochId};
+        }
+        if(!allowNativeFallback){return RefusedMockSelection("NoEligibleProvider");}
+        if(!self.Reset(Disabled,self.SwapId,self.GraphId)){return RefusedMockSelection("Unavailable");}
+        return new MockSelection{Ok:true,Code:"NativeFallback",SelectedIndex:-1,Provider:Native,Upscale:false,Generated:0,Epoch:self.EpochId};
     }
     // Require previous presentation retirement before a reset. Loss/menu/resize
     // restore native baseline; camera cut resets history but retains provider.
