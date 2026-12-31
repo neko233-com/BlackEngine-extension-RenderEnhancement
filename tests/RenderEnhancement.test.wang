@@ -104,3 +104,34 @@ fn Cap(owner:int64,swap:int64,graph:int64,provider:int32,api:int32,abi:int32,gen
     Assert(s.Reset(E.ProviderLost,4,5));AssertEq(s.Provider(),E.Native);
     AssertEq(s.RealPresented(),2);AssertEq(s.GeneratedPresented(),0);
 }
+
+@Test fn PendingMockProviderLossRetiresBeforeBaseline(){
+    const s=E.NewSession(1,2,3,true);
+    const c=Cap(1,2,3,E.Fsr,E.Vulkan,1,true,2);
+    Assert(s.ConfigureMock(c,true,2));
+    Assert(s.BeginReal(1,2,3,2,1,0,true));Assert(s.Report(1,2,3,2,1,true,0,0));
+    Assert(s.BeginReal(1,2,3,2,2,2,true));
+    Assert(!s.ReportMockProviderLoss(9,2,3,2,2,2));
+    Assert(!s.ReportMockProviderLoss(1,9,3,2,2,2));
+    Assert(!s.ReportMockProviderLoss(1,2,9,2,2,2));
+    Assert(!s.ReportMockProviderLoss(1,2,3,1,2,2));
+    Assert(!s.ReportMockProviderLoss(1,2,3,2,1,2));
+    Assert(!s.ReportMockProviderLoss(1,2,3,2,2,1));
+    Assert(!s.ReportMockProviderLoss(1,2,3,2,2,3));
+    AssertEq(s.Pending(),2);AssertEq(s.Provider(),E.Fsr);AssertEq(s.Epoch(),2);
+    AssertEq(s.RealPresented(),1);AssertEq(s.GeneratedPresented(),0);AssertEq(s.GeneratedDropped(),0);
+    Assert(s.HistoryReady());Assert(s.UpscaleEnabled());
+    Assert(!s.Reset(E.ProviderLost,2,3));Assert(!s.BeginReal(1,2,3,2,3,0,true));
+    Assert(s.ReportMockProviderLoss(1,2,3,2,2,2));
+    AssertEq(s.Pending(),0);AssertEq(s.Provider(),E.Native);AssertEq(s.Epoch(),3);
+    AssertEq(s.RealPresented(),1);AssertEq(s.GeneratedPresented(),0);AssertEq(s.GeneratedDropped(),2);
+    Assert(!s.HistoryReady());Assert(!s.UpscaleEnabled());
+    Assert(!s.ReportMockProviderLoss(1,2,3,2,2,2));Assert(!s.BeginReal(1,2,3,2,3,0,false));
+    Assert(!s.BeginReal(1,2,3,3,3,1,true));Assert(s.BeginReal(1,2,3,3,3,0,false));
+    Assert(!s.ReportMockProviderLoss(1,2,3,3,3,0));
+    Assert(s.Report(1,2,3,3,3,true,0,0));AssertEq(s.RealPresented(),2);
+    const native=E.NewSession(7,8,9,false);
+    Assert(native.BeginReal(7,8,9,1,1,0,false));
+    Assert(!native.ReportMockProviderLoss(7,8,9,1,1,0));
+    Assert(native.Report(7,8,9,1,1,true,0,0));
+}

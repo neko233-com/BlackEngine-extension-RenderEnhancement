@@ -173,6 +173,16 @@ pub class Session {
         if(reason!=CameraCut){self.ProviderId=Native;self.UpscaleOn=false;self.Limit=0;}
         return true;
     }
+    // Caller-serialized mock terminal receipt only. The provider must already
+    // have retired all uses of this frame; no device/fence authority is minted.
+    // Reject without changing accounting, history, epoch or selected provider.
+    // A successful receipt switches to baseline before another frame can begin.
+    pub fn ReportMockProviderLoss(owner:int64,swap:int64,graph:int64,epoch:int64,frame:int64,dropped:int32)->bool{
+        if(!self.MockMode||self.ProviderId==Native||self.EpochId==MaxSigned){return false;}
+        if(!self.Report(owner,swap,graph,epoch,frame,false,0,dropped)){return false;}
+        self.EpochId+=1;self.ProviderId=Native;self.UpscaleOn=false;self.Limit=0;
+        return true;
+    }
     // Only real render submissions are counted by this lifecycle; neither
     // generation nor present reports schedule simulation/input/audio ticks.
     // inputsReady is a caller assertion, not a texture handle or SDK proof.
