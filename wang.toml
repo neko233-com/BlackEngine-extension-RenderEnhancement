@@ -1,0 +1,9 @@
+[package]
+name = "blackengine-extension-render-enhancement"
+version = "0.1.0"
+entry = "src/RenderEnhancement.wang"
+description = "Pure render enhancement resource and presentation contract"
+authors = ["Neko"]
+
+[dependencies]
+Graph = { git_package = { origin = "https://github.com/neko233-com/BlackEngine", tag = "rendergraph-v0.1.0", subdir = "packages/BlackEngine-RenderGraph" } }

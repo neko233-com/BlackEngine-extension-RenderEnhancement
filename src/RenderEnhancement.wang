@@ -1,0 +1,207 @@
+import Graph;
+
+// Closed mock provider and platform modes, not actual SDK integrations.
+pub const Native: int32 = 0;
+pub const Dlss: int32 = 1;
+pub const Fsr: int32 = 2;
+pub const D3d12: int32 = 1;
+pub const Vulkan: int32 = 2;
+pub const CameraCut: int32 = 1;
+pub const Resize: int32 = 2;
+pub const Menu: int32 = 3;
+pub const ProviderLost: int32 = 4;
+pub const Disabled: int32 = 5;
+const MaxSigned: int64 = 9223372036854775807;
+
+// Coordinates: unjittered current→previous motion in render-pixel units;
+// jitter Q16 in render pixels, exposure positive fixed-point Q16.
+pub class FrameSpec {
+    readonly RenderW: int32; readonly RenderH: int32;
+    readonly OutputW: int32; readonly OutputH: int32;
+    readonly MotionUnits: int32; readonly MotionDirection: int32;
+    readonly JitterXQ16: int32; readonly JitterYQ16: int32;
+    readonly ExposureQ16: int32; readonly ReversedDepth: bool;
+    readonly Hdr: bool; readonly Reactive: bool; readonly UiAlphaOnly: bool;
+}
+
+pub class Roles {
+    readonly Color: string; readonly Depth: string; readonly Motion: string;
+    readonly Reactive: string; readonly Upscaled: string;
+    readonly Hudless: string; readonly Ui: string; readonly Final: string;
+}
+
+pub fn ValidSpec(s: FrameSpec) -> bool {
+    return s.RenderW>0 && s.RenderH>0 && s.OutputW>=s.RenderW && s.OutputH>=s.RenderH &&
+        s.OutputW<=16384 && s.OutputH<=16384 &&
+        s.MotionUnits==1 && s.MotionDirection==1 &&
+        s.JitterXQ16>= -32768 && s.JitterXQ16<=32768 && s.JitterYQ16>= -32768 && s.JitterYQ16<=32768 &&
+        s.ExposureQ16>0 && s.ExposureQ16<=16777216;
+}
+
+fn Locate(p:Graph.Plan,name:string,operation:string)->int32 {
+    if (!p.ok || name.Len()<1 || name.Len()>120 || p.order.Len()<1 || p.order.Len()>128) {return -1;}
+    var found:int32= -1;
+    for i in 0..p.order.Len() {
+        if (p.order.Get(i)==name) {
+            if(found>=0){return -1;}
+            found=i;
+        }
+    }
+    if(found<0||p.Operation(found)!=operation){return -1;}
+    return found;
+}
+fn RoleSlot(p:Graph.Plan,pass:int32,port:int32,name:string,format:string,w:int32,h:int32,write:bool)->int32 {
+    if(name.Len()<1 || name.Len()>120){return -1;}
+    var slot:int32= -1;
+    if(write){if(p.WriteName(pass,port)!=name){return -1;}slot=p.WriteSlot(pass,port);}
+    else{if(p.ReadName(pass,port)!=name){return -1;}slot=p.ReadSlot(pass,port);}
+    if(slot<0 || p.Physical(name)!=slot || p.Width(slot)!=w || p.Height(slot)!=h || p.Format(slot)!=format){return -1;}
+    return slot;
+}
+fn MotionSlot(p:Graph.Plan,pass:int32,port:int32,name:string,w:int32,h:int32)->int32 {
+    const f=RoleSlot(p,pass,port,name,"rg16f",w,h,false);
+    if(f>=0){return f;}
+    return RoleSlot(p,pass,port,name,"rg32f",w,h,false);
+}
+fn AddDistinct(rows:List<int32>,slot:int32)->bool {
+    // Read-only helper, mutation performed by owning caller.
+    if(slot<0){return false;}
+    for i in 0..rows.Len(){if(rows.Get(i)==slot){return false;}}
+    return true;
+}
+fn NoReuseAfter(p:Graph.Plan,index:int32,slots:List<int32>)->bool {
+    for i in (index+1)..p.order.Len(){
+        if(p.Outputs(i)>8){return false;}
+        for j in 0..p.Outputs(i){
+            for k in 0..slots.Len(){if(p.WriteSlot(i,j)==slots.Get(k)){return false;}}
+        }
+    }
+    return true;
+}
+
+// Exact graph role/shape validation, not actual texture ownership or execution.
+// Imports intentionally refused: graph-owned named targets only in this first contract.
+pub fn ValidateUpscale(p:Graph.Plan,passName:string,s:FrameSpec,r:Roles)->bool {
+    if(!ValidSpec(s)){return false;}
+    const pass=Locate(p,passName,"EnhanceUpscale");if(pass<0){return false;}
+    var reads:int32=3;if(s.Reactive){reads=4;}
+    if(p.Inputs(pass)!=reads || p.Outputs(pass)!=1){return false;}
+    const slots:List<int32> = List.New();
+    const c=RoleSlot(p,pass,0,r.Color,"rgba16f",s.RenderW,s.RenderH,false);
+    if(!AddDistinct(slots,c)){return false;}slots.Push(c);
+    const d=RoleSlot(p,pass,1,r.Depth,"depth32f",s.RenderW,s.RenderH,false);
+    if(!AddDistinct(slots,d)){return false;}slots.Push(d);
+    const m=MotionSlot(p,pass,2,r.Motion,s.RenderW,s.RenderH);
+    if(!AddDistinct(slots,m)){return false;}slots.Push(m);
+    if(s.Reactive){
+        const a=RoleSlot(p,pass,3,r.Reactive,"r8",s.RenderW,s.RenderH,false);
+        if(!AddDistinct(slots,a)){return false;}slots.Push(a);
+    }
+    const u=RoleSlot(p,pass,0,r.Upscaled,"rgba16f",s.OutputW,s.OutputH,true);
+    if(!AddDistinct(slots,u)){return false;}
+    return true;
+}
+
+// FG side-effect pass consumes final color, HUDless, UI, depth and motion.
+// No later write may recycle the five physical slots. Host must still retain
+// actual resources/fences beyond graph Release until vendor presentation retires.
+pub fn ValidatePresentation(p:Graph.Plan,passName:string,s:FrameSpec,r:Roles)->bool {
+    if(!ValidSpec(s)){return false;}
+    const pass=Locate(p,passName,"EnhancePresent");if(pass<0){return false;}
+    if(p.Inputs(pass)!=5 || p.Outputs(pass)!=0){return false;}
+    const slots:List<int32> = List.New();var display="rgba8";if(s.Hdr){display="rgba16f";}
+    var ui=display;if(s.UiAlphaOnly){ui="r8";}
+    const finalSlot=RoleSlot(p,pass,0,r.Final,display,s.OutputW,s.OutputH,false);
+    if(!AddDistinct(slots,finalSlot)){return false;}slots.Push(finalSlot);
+    const hud=RoleSlot(p,pass,1,r.Hudless,display,s.OutputW,s.OutputH,false);
+    if(!AddDistinct(slots,hud)){return false;}slots.Push(hud);
+    const u=RoleSlot(p,pass,2,r.Ui,ui,s.OutputW,s.OutputH,false);
+    if(!AddDistinct(slots,u)){return false;}slots.Push(u);
+    const d=RoleSlot(p,pass,3,r.Depth,"depth32f",s.RenderW,s.RenderH,false);
+    if(!AddDistinct(slots,d)){return false;}slots.Push(d);
+    const m=MotionSlot(p,pass,4,r.Motion,s.RenderW,s.RenderH);
+    if(!AddDistinct(slots,m)){return false;}slots.Push(m);
+    return NoReuseAfter(p,pass,slots);
+}
+
+// A mock adapter supplies this report in tests. It is not an authenticated SDK
+// capability or loader. One provider per session, exact swapchain identity and ABI.
+pub class Capability {
+    readonly Owner:int64; readonly Swap:int64; readonly GraphRevision:int64;
+    readonly Provider:int32; readonly Api:int32; readonly Abi:int32;
+    readonly SdkRevision:int64; readonly Upscale:bool; readonly Generation:bool;
+    readonly MaxGenerated:int32;
+}
+
+pub class Session {
+    private OwnerId:int64; private SwapId:int64; private GraphId:int64;
+    private EpochId:int64; private MockMode:bool; private ProviderId:int32;
+    private UpscaleOn:bool; private Limit:int32; private History:bool;
+    private LastFrame:int64; private PendingFrame:int64; private PendingGenerated:int32;
+    private RealCount:int64; private GeneratedCount:int64; private DroppedCount:int64;
+    pub fn Provider()->int32{return self.ProviderId;}
+    pub fn Epoch()->int64{return self.EpochId;}
+    pub fn UpscaleEnabled()->bool{return self.UpscaleOn;}
+    pub fn HistoryReady()->bool{return self.History;}
+    pub fn RealPresented()->int64{return self.RealCount;}
+    pub fn GeneratedPresented()->int64{return self.GeneratedCount;}
+    pub fn GeneratedDropped()->int64{return self.DroppedCount;}
+    pub fn Pending()->int64{return self.PendingFrame;}
+
+    // Explicit capability negotiation; never loads a vendor SDK.
+    pub fn ConfigureMock(c:Capability,upscale:bool,generated:int32)->bool{
+        if(!self.MockMode||self.PendingFrame!=0||self.EpochId==MaxSigned||c.Owner!=self.OwnerId||
+           c.Swap!=self.SwapId||c.GraphRevision!=self.GraphId||
+           (c.Provider!=Dlss&&c.Provider!=Fsr)||(c.Api!=D3d12&&c.Api!=Vulkan)||c.Abi!=1||c.SdkRevision<=0||
+           c.MaxGenerated<0||c.MaxGenerated>3||(!c.Generation&&c.MaxGenerated!=0)||
+           (!upscale&&generated==0)||(upscale&&!c.Upscale)||generated<0||generated>c.MaxGenerated||
+           (generated>0&&(!c.Generation||c.MaxGenerated<1))){
+            return false;
+        }
+        self.EpochId+=1;self.ProviderId=c.Provider;self.UpscaleOn=upscale;self.Limit=generated;self.History=false;
+        return true;
+    }
+    // Require previous presentation retirement before a reset. Loss/menu/resize
+    // restore native baseline; camera cut resets history but retains provider.
+    pub fn Reset(reason:int32,newSwap:int64,newGraph:int64)->bool{
+        if(self.OwnerId<=0||self.PendingFrame!=0||self.EpochId==MaxSigned||reason<CameraCut||reason>Disabled||
+           newSwap<self.SwapId||newGraph<self.GraphId){return false;}
+        if(reason==Resize){
+            if(newSwap==self.SwapId&&newGraph==self.GraphId){return false;}
+        }else if(newSwap!=self.SwapId||newGraph!=self.GraphId){return false;}
+        self.EpochId+=1;self.SwapId=newSwap;self.GraphId=newGraph;self.History=false;
+        if(reason!=CameraCut){self.ProviderId=Native;self.UpscaleOn=false;self.Limit=0;}
+        return true;
+    }
+    // Only real render submissions are counted by this lifecycle; neither
+    // generation nor present reports schedule simulation/input/audio ticks.
+    // inputsReady is a caller assertion, not a texture handle or SDK proof.
+    pub fn BeginReal(owner:int64,swap:int64,graph:int64,epoch:int64,frame:int64,generated:int32,inputsReady:bool)->bool{
+        if(self.OwnerId<=0||owner!=self.OwnerId||swap!=self.SwapId||graph!=self.GraphId||epoch!=self.EpochId||
+           self.PendingFrame!=0||frame<=self.LastFrame||frame<1||generated<0||generated>self.Limit||
+           (self.ProviderId!=Native&&!inputsReady)||(generated>0&&!self.History)){
+            return false;
+        }
+        self.PendingFrame=frame;self.PendingGenerated=generated;self.LastFrame=frame;return true;
+    }
+    // Report exactly one terminal presentation for pending real frame. Real
+    // present is independent of generated/dropped count, no inferred FPS.
+    pub fn Report(owner:int64,swap:int64,graph:int64,epoch:int64,frame:int64,real:bool,generated:int32,dropped:int32)->bool{
+        if(self.OwnerId<=0||owner!=self.OwnerId||swap!=self.SwapId||graph!=self.GraphId||epoch!=self.EpochId||frame<1||
+           frame!=self.PendingFrame||generated<0||dropped<0||generated>self.PendingGenerated||
+           dropped!=self.PendingGenerated-generated||(!real&&generated!=0)||
+           (real&&self.RealCount==MaxSigned)||self.GeneratedCount>MaxSigned-(generated as int64)||
+           self.DroppedCount>MaxSigned-(dropped as int64)){return false;}
+        if(real){self.RealCount+=1;}
+        self.GeneratedCount+=generated as int64;self.DroppedCount+=dropped as int64;
+        self.History=real&&self.ProviderId!=Native;self.PendingFrame=0;self.PendingGenerated=0;return true;
+    }
+}
+
+pub fn NewSession(owner:int64,swap:int64,graph:int64,mock:bool)->Session{
+    // Invalid namespace rejected by choosing a permanently invalid owner id.
+    var id=owner;if(owner<=0||swap<=0||graph<=0){id=0;}
+    return new Session{OwnerId:id,SwapId:swap,GraphId:graph,EpochId:1,MockMode:mock&&id>0,
+        ProviderId:Native,UpscaleOn:false,Limit:0,History:false,LastFrame:0,PendingFrame:0,
+        PendingGenerated:0,RealCount:0,GeneratedCount:0,DroppedCount:0};
+}

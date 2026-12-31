@@ -1,0 +1,106 @@
+import Graph;
+import "../src/RenderEnhancement.wang" as E;
+fn Spec(w:int32,h:int32,unit:int32,direction:int32,x:int32,y:int32,exposure:int32,reactive:bool,alpha:bool)->E.FrameSpec{
+    return new E.FrameSpec{RenderW:4,RenderH:3,OutputW:w,OutputH:h,MotionUnits:unit,MotionDirection:direction,
+        JitterXQ16:x,JitterYQ16:y,ExposureQ16:exposure,ReversedDepth:true,Hdr:false,Reactive:reactive,UiAlphaOnly:alpha};
+}
+fn DefaultSpec()->E.FrameSpec{return Spec(8,6,1,1,32768,-32768,65536,true,false);}
+fn Roles(motion:string,ui:string)->E.Roles{
+    return new E.Roles{Color:"C",Depth:"D",Motion:motion,Reactive:"R",Upscaled:"U",Hudless:"H",Ui:ui,Final:"F"};
+}
+fn MakeGraph(motionWidth:int32,motionFormat:string,alpha:bool,after:bool)->Graph.Plan{
+    const g=Graph.New();
+    Assert(g.Target("C","rgba16f",4,3));Assert(g.Target("D","depth32f",4,3));
+    Assert(g.Target("M",motionFormat,motionWidth,3));Assert(g.Target("R","r8",4,3));
+    Assert(g.Target("U","rgba16f",8,6));Assert(g.Target("H","rgba8",8,6));
+    var uiFormat="rgba8";if(alpha){uiFormat="r8";}
+    Assert(g.Target("UI",uiFormat,8,6));Assert(g.Target("F","rgba8",8,6));
+    Assert(g.Pass("Scene",false));Assert(g.Write("Scene","C"));Assert(g.Write("Scene","D"));Assert(g.Write("Scene","M"));Assert(g.Write("Scene","R"));
+    Assert(g.Pass("Upscale",false));const params:List<float64> = List.New();
+    Assert(g.Configure("Upscale","EnhanceUpscale",params));Assert(g.Read("Upscale","C"));Assert(g.Read("Upscale","D"));Assert(g.Read("Upscale","M"));Assert(g.Read("Upscale","R"));Assert(g.Write("Upscale","U"));
+    Assert(g.Pass("ToneMap",false));Assert(g.Read("ToneMap","U"));Assert(g.Write("ToneMap","H"));
+    Assert(g.Pass("UI",false));Assert(g.Write("UI","UI"));
+    Assert(g.Pass("Mix",false));Assert(g.Read("Mix","H"));Assert(g.Read("Mix","UI"));Assert(g.Write("Mix","F"));
+    Assert(g.Pass("Present",true));Assert(g.Configure("Present","EnhancePresent",params));
+    Assert(g.Read("Present","F"));Assert(g.Read("Present","H"));Assert(g.Read("Present","UI"));Assert(g.Read("Present","D"));Assert(g.Read("Present","M"));
+    if(after){
+        Assert(g.Target("Reuse","rgba8",8,6));Assert(g.Pass("After",true));Assert(g.Read("After","F"));Assert(g.Write("After","Reuse"));
+    }
+    return Graph.Compile(g,32768);
+}
+@Test fn GraphRolesAndExactGeometry(){
+    const p=MakeGraph(4,"rg16f",false,false);const s=DefaultSpec();const r=Roles("M","UI");
+    Assert(p.ok);Assert(E.ValidateUpscale(p,"Upscale",s,r));Assert(E.ValidatePresentation(p,"Present",s,r));
+    Assert(!E.ValidateUpscale(p,"Scene",s,r));Assert(!E.ValidatePresentation(p,"Mix",s,r));
+    Assert(!E.ValidateUpscale(p,"Upscale",s,Roles("D","UI")));
+    Assert(!E.ValidatePresentation(p,"Present",s,Roles("M","H")));
+    const wide=MakeGraph(5,"rg16f",false,false);Assert(wide.ok);Assert(!E.ValidateUpscale(wide,"Upscale",s,r));Assert(!E.ValidatePresentation(wide,"Present",s,r));
+    const wrong=MakeGraph(4,"rgba8",false,false);Assert(wrong.ok);Assert(!E.ValidateUpscale(wrong,"Upscale",s,r));
+    const alpha=MakeGraph(4,"rg32f",true,false);const alphaSpec=Spec(8,6,1,1,0,0,65536,true,true);
+    Assert(alpha.ok);Assert(E.ValidateUpscale(alpha,"Upscale",alphaSpec,r));Assert(E.ValidatePresentation(alpha,"Present",alphaSpec,r));
+    Assert(!E.ValidatePresentation(alpha,"Present",s,r));
+}
+@Test fn MotionJitterExposureAndReactiveRefusal(){
+    const p=MakeGraph(4,"rg16f",false,false);const r=Roles("M","UI");
+    Assert(!E.ValidSpec(Spec(3,6,1,1,0,0,65536,true,false)));
+    Assert(!E.ValidSpec(Spec(8,6,2,1,0,0,65536,true,false)));
+    Assert(!E.ValidSpec(Spec(8,6,1,2,0,0,65536,true,false)));
+    Assert(!E.ValidSpec(Spec(8,6,1,1,32769,0,65536,true,false)));
+    Assert(!E.ValidSpec(Spec(8,6,1,1,0,-32769,65536,true,false)));
+    Assert(!E.ValidSpec(Spec(8,6,1,1,0,0,0,true,false)));
+    Assert(!E.ValidSpec(Spec(8,6,1,1,0,0,16777217,true,false)));
+    Assert(!E.ValidateUpscale(p,"Upscale",Spec(8,6,1,1,0,0,65536,false,false),r));
+}
+@Test fn LaterTransientReuseRefusesPresent(){
+    const p=MakeGraph(4,"rg16f",false,true);const s=DefaultSpec();const r=Roles("M","UI");
+    Assert(p.ok);Assert(E.ValidateUpscale(p,"Upscale",s,r));
+    Assert(!E.ValidatePresentation(p,"Present",s,r));
+}
+fn Cap(owner:int64,swap:int64,graph:int64,provider:int32,api:int32,abi:int32,gen:bool,max:int32)->E.Capability{
+    return new E.Capability{Owner:owner,Swap:swap,GraphRevision:graph,Provider:provider,Api:api,Abi:abi,SdkRevision:7,Upscale:true,Generation:gen,MaxGenerated:max};
+}
+@Test fn BaselineAndUnsupportedCapability(){
+    const s=E.NewSession(1,2,3,false);const c=Cap(1,2,3,E.Dlss,E.D3d12,1,true,1);
+    AssertEq(s.Provider(),E.Native);Assert(!s.ConfigureMock(c,true,1));Assert(!s.UpscaleEnabled());
+    Assert(!s.BeginReal(1,2,3,1,1,1,true));Assert(s.BeginReal(1,2,3,1,1,0,false));
+    Assert(!s.Report(1,2,3,1,1,true,1,0));Assert(s.Report(1,2,3,1,1,true,0,0));AssertEq(s.RealPresented(),1);
+    AssertEq(s.GeneratedPresented(),0);Assert(!s.HistoryReady());Assert(!s.Report(1,2,3,1,1,true,0,0));
+    const mock=E.NewSession(1,2,3,true);
+    Assert(!mock.ConfigureMock(Cap(1,3,3,E.Dlss,E.D3d12,1,true,1),true,1));
+    Assert(!mock.ConfigureMock(Cap(1,2,3,E.Dlss,9,1,true,1),true,1));
+    Assert(!mock.ConfigureMock(Cap(1,2,3,E.Dlss,E.D3d12,2,true,1),true,1));
+    Assert(!mock.ConfigureMock(Cap(1,2,3,E.Fsr,E.Vulkan,1,false,1),true,1));
+    Assert(!mock.ConfigureMock(Cap(1,2,3,E.Fsr,E.Vulkan,1,true,1),true,2));
+    AssertEq(mock.Provider(),E.Native);AssertEq(mock.Epoch(),1);
+    const invalid=E.NewSession(0,2,3,true);Assert(!invalid.BeginReal(0,2,3,1,1,0,false));Assert(!invalid.Reset(E.Disabled,2,3));
+}
+@Test fn RealAndGeneratedOnlyTerminalReports(){
+    const s=E.NewSession(1,2,3,true);
+    Assert(s.ConfigureMock(Cap(1,2,3,E.Dlss,E.D3d12,1,true,3),true,3));
+    AssertEq(s.Provider(),E.Dlss);AssertEq(s.Epoch(),2);Assert(!s.HistoryReady());
+    Assert(!s.BeginReal(1,2,3,2,1,1,true));Assert(!s.BeginReal(1,2,3,2,1,0,false));
+    Assert(s.BeginReal(1,2,3,2,1,0,true));AssertEq(s.RealPresented(),0);
+    Assert(!s.ConfigureMock(Cap(1,2,3,E.Fsr,E.Vulkan,1,true,1),true,1));
+    Assert(!s.Reset(E.CameraCut,2,3));Assert(!s.Report(1,2,3,1,1,true,0,0));
+    Assert(s.Report(1,2,3,2,1,true,0,0));Assert(s.HistoryReady());
+    Assert(s.BeginReal(1,2,3,2,2,3,true));AssertEq(s.GeneratedPresented(),0);
+    Assert(!s.Report(1,2,3,2,2,true,2,0));Assert(!s.Report(1,2,3,2,2,false,2,1));
+    Assert(s.Report(1,2,3,2,2,true,2,1));AssertEq(s.RealPresented(),2);AssertEq(s.GeneratedPresented(),2);AssertEq(s.GeneratedDropped(),1);
+    Assert(!s.BeginReal(1,2,3,2,2,1,true));
+    Assert(s.BeginReal(1,2,3,2,3,1,true));Assert(s.Report(1,2,3,2,3,false,0,1));Assert(!s.HistoryReady());
+    AssertEq(s.RealPresented(),2);AssertEq(s.GeneratedPresented(),2);AssertEq(s.GeneratedDropped(),2);
+}
+@Test fn ResetCutResizeMenuAndProviderLoss(){
+    const s=E.NewSession(1,2,3,true);const c=Cap(1,2,3,E.Fsr,E.Vulkan,1,true,1);
+    Assert(s.ConfigureMock(c,true,1));Assert(s.BeginReal(1,2,3,2,1,0,true));Assert(s.Report(1,2,3,2,1,true,0,0));
+    Assert(s.Reset(E.CameraCut,2,3));AssertEq(s.Provider(),E.Fsr);Assert(!s.HistoryReady());
+    Assert(!s.BeginReal(1,2,3,2,2,0,true));Assert(!s.BeginReal(1,2,3,3,2,1,true));
+    Assert(s.BeginReal(1,2,3,3,2,0,true));Assert(s.Report(1,2,3,3,2,true,0,0));
+    Assert(!s.Reset(E.Resize,2,3));Assert(s.Reset(E.Resize,4,5));AssertEq(s.Provider(),E.Native);
+    Assert(!s.ConfigureMock(c,true,1));Assert(!s.BeginReal(1,2,3,4,3,0,true));
+    Assert(s.ConfigureMock(Cap(1,4,5,E.Fsr,E.Vulkan,1,true,1),true,1));
+    Assert(s.Reset(E.Menu,4,5));AssertEq(s.Provider(),E.Native);
+    Assert(s.ConfigureMock(Cap(1,4,5,E.Dlss,E.D3d12,1,true,1),true,1));
+    Assert(s.Reset(E.ProviderLost,4,5));AssertEq(s.Provider(),E.Native);
+    AssertEq(s.RealPresented(),2);AssertEq(s.GeneratedPresented(),0);
+}
